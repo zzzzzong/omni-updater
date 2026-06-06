@@ -1,6 +1,7 @@
 # Omni Updater
 
 This tool coordinates the update and deployment processes for Google Chrome Browser, ChromeDriver, and Selenium Server on Windows.
+Currently only supports Windows system, other os would be update soon.
 
 ## Quick Start Guide
 
