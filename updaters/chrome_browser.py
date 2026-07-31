@@ -1,93 +1,54 @@
-"""Updates the Google Chrome browser using Windows Task Scheduler."""
+"""Chrome Browser updater module."""
 
 import logging
 import os
 import subprocess
 import time
 
-from updaters.base import BaseUpdater
 
+def update(config, helper):
+  """Triggers Chrome Browser update by opening help settings page and restart."""
+  chrome_config = config["windows"]["chrome"]
+  chrome_path = chrome_config["path"]
 
-class ChromeBrowserUpdater(BaseUpdater):
-  """Updater for Chrome Browser on Windows."""
+  if not os.path.exists(chrome_path):
+    logging.error("Chrome binary not found at '%s'", chrome_path)
+    raise FileNotFoundError(f"Chrome binary not found at '{chrome_path}'")
 
-  def get_chrome_path(self) -> str:
-    """Retrieves the executable path of Google Chrome.
+  current_ver = helper.get_chrome_version(chrome_path)
+  logging.info("Current Chrome version before update check: %s", current_ver)
 
-    Returns:
-      Path to Chrome executable or falling back to 'chrome.exe'.
-    """
-    path = os.path.join(
-        os.environ.get("ProgramFiles", "C:\\Program Files"),
-        "Google\\Chrome\\Application\\chrome.exe",
-    )
-    return path if os.path.exists(path) else "chrome.exe"
+  # Check if Chrome is already active before running the script
+  was_running = helper.is_process_running("chrome.exe")
 
-  def get_chrome_version(self) -> str:
-    """Resolves local Google Chrome browser version from the registry.
+  logging.info("Launching Chrome settings help page to trigger auto-update...")
+  try:
+    # Launch Chrome to trigger update
+    proc = subprocess.Popen([chrome_path, "chrome://settings/help"])
+    # Wait for Chrome's internal updater to check and download update
+    time.sleep(15)
 
-    Returns:
-      Version string or 'Unknown' if version cannot be retrieved.
-    """
+    logging.info("Terminating Chrome processes to apply update...")
+    # Terminate the Popen process handle directly first
     try:
-      import winreg  # pylint: disable=g-import-not-at-top
-      for hkey in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        try:
-          with winreg.OpenKey(hkey, r"Software\Google\Chrome\BLBeacon") as key:
-            version, _ = winreg.QueryValueEx(key, "version")
-            if version:
-              return version
-        except WindowsError:  # pylint: disable=undefined-variable
-          continue
-    except ImportError:
+      proc.terminate()
+      proc.wait(timeout=2)
+    except Exception:  # pylint: disable=broad-except
       pass
-    return "Unknown"
 
-  def update(self) -> str:
-    """Triggers Windows Chrome Update and restarts Chrome with session restore."""
-    logging.info("Closing active Google Chrome processes...")
-    subprocess.run(
-        ["taskkill", "/F", "/IM", "chrome.exe"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # Force kill all other chrome.exe instances
+    helper.kill_processes(["chrome.exe"])
+  except Exception as e:
+    logging.exception("Error triggering Chrome update: %s", e)
+    raise
 
-    logging.info("Triggering AutoChromeUpdate scheduled task...")
+  # Restart Chrome if it was previously active, restoring user tabs
+  if was_running:
+    logging.info("Restoring Chrome session...")
     try:
-      subprocess.run(
-          ["schtasks", "/run", "/tn", "AutoChromeUpdate"], check=True
-      )
-      logging.info("Chrome update task triggered. Waiting for completion...")
+      subprocess.Popen([chrome_path, "--restore-last-session"])
+    except Exception as e:  # pylint: disable=broad-except
+      logging.error("Failed to restore Chrome session: %s", e)
 
-      for _ in range(60):
-        try:
-          out = subprocess.check_output(
-              ["schtasks", "/query", "/tn", "AutoChromeUpdate", "/fo", "list"],
-              text=True,
-          )
-          if "Running" not in out:
-            break
-        except Exception:  # pylint: disable=broad-except
-          pass
-        time.sleep(2)
-
-      logging.info("Chrome update task completed. Restarting Chrome...")
-      chrome_path = self.get_chrome_path()
-      subprocess.Popen(
-          [
-              chrome_path,
-              "--restore-last-session",
-              "--disable-session-crashed-bubble",
-              "--hide-crash-restore-bubble",
-              "--start-minimized",
-          ],
-          creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-      )
-      logging.info("Chrome successfully restarted with session restored.")
-    except subprocess.CalledProcessError as e:
-      logging.error("Failed to trigger Chrome update task: %s", e)
-
-    return (
-        f"===== [ current chrome version: {self.get_chrome_version()}, "
-        f"path: {self.get_chrome_path()} ] ====="
-    )
+  new_ver = helper.get_chrome_version(chrome_path)
+  logging.info("Current Chrome version after update check: %s", new_ver)

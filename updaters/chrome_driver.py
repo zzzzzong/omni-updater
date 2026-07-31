@@ -1,108 +1,108 @@
-"""Downloads and deploys ChromeDriver matching local Chrome version."""
+"""ChromeDriver updater module."""
 
 import logging
 import os
 import shutil
-import tempfile
-import urllib.request
+import subprocess
 import zipfile
+import requests
 
-from updaters.base import BaseUpdater
 
+def update(config, helper, temp_dir):
+  """Checks local Chrome version, downloads matching ChromeDriver, and overwrites existing."""
+  chrome_config = config["windows"]["chrome"]
+  driver_config = config["windows"]["chrome_driver"]
 
-class ChromeDriverUpdater(BaseUpdater):
-  """Updater for ChromeDriver on Windows."""
+  chrome_path = chrome_config["path"]
+  install_dir = driver_config["install_dir"]
+  process_names = driver_config["process_names"]
 
-  def get_local_chrome_major_version(self) -> str:
-    """Resolves local Google Chrome browser major version from registry."""
-    try:
-      import winreg  # pylint: disable=g-import-not-at-top
-      for hkey in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        try:
-          with winreg.OpenKey(hkey, r"Software\Google\Chrome\BLBeacon") as key:
-            version, _ = winreg.QueryValueEx(key, "version")
-            if version:
-              return version.split(".")[0]
-        except WindowsError:  # pylint: disable=undefined-variable
-          continue
-    except ImportError:
-      pass
-    return "129"  # Default fallback
+  # 1. Get Chrome version
+  chrome_ver = helper.get_chrome_version(chrome_path)
+  if not chrome_ver:
+    logging.error("Failed to find Chrome version. Cannot update ChromeDriver.")
+    raise RuntimeError("Chrome version not found.")
 
-  def _show_progress(
-      self, block_num: int, block_size: int, total_size: int
-  ) -> None:
-    """Prints real-time download progress in terminal."""
-    if total_size > 0:
-      percent = min(100, int(block_num * block_size * 100 / total_size))
-      print(
-          f"\rDownloading ChromeDriver... {percent}% complete",
-          end="",
-          flush=True,
+  major_version = chrome_ver.split(".")[0]
+  logging.info(
+      "Chrome major version is %s. Finding matching ChromeDriver...",
+      major_version,
+  )
+
+  # 2. Get latest ChromeDriver version matching the major version
+  api_url = f"https://googlechromelabs.github.io/chrome-for-testing/LATEST_RELEASE_{major_version}"
+  try:
+    response = requests.get(api_url, timeout=10)
+    if response.status_code != 200:
+      logging.error(
+          "Failed to query API for milestone %s. Status: %s",
+          major_version,
+          response.status_code,
       )
+      raise RuntimeError(f"CfT API returned status {response.status_code}")
+    cft_version = response.text.strip()
+    logging.info("Found matching ChromeDriver version: %s", cft_version)
+  except Exception as e:
+    logging.exception("Error calling Chrome for Testing API: %s", e)
+    raise
 
-  def update(self) -> str:
-    """Downloads and deploys the matching ChromeDriver version."""
-    logging.info("Detecting local Chrome version...")
-    major_version = self.get_local_chrome_major_version()
-    logging.info("Local Chrome major version matched: %s", major_version)
+  # 3. Construct download URL (win64)
+  download_url = f"https://storage.googleapis.com/chrome-for-testing-public/{cft_version}/win64/chromedriver-win64.zip"
+  zip_path = os.path.join(temp_dir, "chromedriver.zip")
 
-    url = (
-        f"https://googlechromelabs.github.io/chrome-for-testing/"
-        f"LATEST_RELEASE_{major_version}"
+  logging.info("Downloading ChromeDriver from: %s", download_url)
+  try:
+    with requests.get(download_url, stream=True, timeout=30) as r:
+      r.raise_for_status()
+      with open(zip_path, "wb") as f:
+        shutil.copyfileobj(r.raw, f)
+  except Exception as e:
+    logging.exception("Failed to download ChromeDriver zip: %s", e)
+    raise
+
+  # 4. Extract Zip
+  extract_tmp = os.path.join(temp_dir, "chromedriver_extracted")
+  logging.info("Extracting zip...")
+  try:
+    with zipfile.ZipFile(zip_path, "r") as zip_ref:
+      zip_ref.extractall(extract_tmp)
+  except Exception as e:
+    logging.exception("Failed to extract zip: %s", e)
+    raise
+
+  # Find the chromedriver.exe in the extracted content
+  driver_exe_source = None
+  for root, _, files in os.walk(extract_tmp):
+    if "chromedriver.exe" in files:
+      driver_exe_source = os.path.join(root, "chromedriver.exe")
+      break
+
+  if not driver_exe_source:
+    logging.error("chromedriver.exe not found in downloaded zip archive.")
+    raise FileNotFoundError("chromedriver.exe not in zip.")
+
+  # 5. Terminate active chromedriver processes
+  logging.info("Force terminating running ChromeDriver processes...")
+  helper.kill_processes(process_names)
+
+  # 6. Install to target directory
+  os.makedirs(install_dir, exist_ok=True)
+  target_exe = os.path.join(install_dir, "chromedriver.exe")
+
+  logging.info("Overwriting ChromeDriver at: %s", target_exe)
+  try:
+    shutil.copy2(driver_exe_source, target_exe)
+    logging.info("ChromeDriver successfully updated.")
+  except Exception as e:
+    logging.exception("Failed to copy ChromeDriver to destination: %s", e)
+    raise
+
+  # 7. Verification execution
+  try:
+    res = subprocess.run(
+        [target_exe, "--version"], capture_output=True, text=True, check=True
     )
-    version = "Unknown"
-    try:
-      with urllib.request.urlopen(url, timeout=10) as res:
-        version = res.read().decode("utf-8").strip()
-      logging.info("Resolved matching ChromeDriver version: %s", version)
-    except Exception as e:  # pylint: disable=broad-except
-      logging.error("Failed to resolve ChromeDriver version: %s", e)
-      return (
-          f"===== [ current chromedriver version: {version}, path: None "
-          "(Failed to resolve version) ] ====="
-      )
-
-    target_dir = self.parse_config_value(
-        "chromedriver_dir", os.path.expanduser("~/AppData/Local/chromedriver")
-    )
-
-    zip_url = (
-        f"https://storage.googleapis.com/"
-        f"chrome-for-testing-public/{version}/win64/chromedriver-win64.zip"
-    )
-    logging.info("Downloading ChromeDriver zip from: %s", zip_url)
-
-    dst = os.path.join(target_dir, "chromedriver.exe")
-    with tempfile.TemporaryDirectory() as tmp:
-      zip_path = os.path.join(tmp, "driver.zip")
-      try:
-        urllib.request.urlretrieve(
-            zip_url, zip_path, reporthook=self._show_progress
-        )
-        print()
-      except Exception as e:  # pylint: disable=broad-except
-        logging.error("Failed to download ChromeDriver: %s", e)
-        return (
-            f"===== [ current chromedriver version: {version}, path: {dst} "
-            "(Download failed) ] ====="
-        )
-
-      with zipfile.ZipFile(zip_path, "r") as zip_ref:
-        zip_ref.extractall(tmp)
-
-      src = os.path.join(tmp, "chromedriver-win64", "chromedriver.exe")
-      os.makedirs(target_dir, exist_ok=True)
-
-      if os.path.exists(dst):
-        try:
-          os.remove(dst)
-        except PermissionError:
-          os.rename(dst, dst + ".old")
-
-      shutil.copy2(src, dst)
-      logging.info("Successfully deployed ChromeDriver to %s", dst)
-
-    return (
-        f"===== [ current chromedriver version: {version}, path: {dst} ] ====="
-    )
+    logging.info("Verified ChromeDriver version: %s", res.stdout.strip())
+  except Exception as e:
+    logging.exception("Verification run failed: %s", e)
+    raise

@@ -1,0 +1,24 @@
+# 全域暫存設定
+global:
+  temp_dir: "./omni_updater_download_temp"
+  log_file: "./omni_updater.log"
+
+# Windows 平台專屬設定
+windows:
+  # Chrome 瀏覽器設定
+  chrome:
+    path: "C:/Program Files/Google/Chrome/Application/chrome.exe"
+    # 用於檢查版本的登錄檔機碼路徑
+    registry_path: "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Google Chrome"
+    
+  # ChromeDriver 設定
+  chrome_driver:
+    install_dir: "C:/Tools/chromedriver"
+    process_names:
+      - "chromedriver.exe"
+      
+  # Selenium Server 設定
+  selenium_server:
+    install_dir: "C:/Tools/selenium"
+    process_names:
+      - "java.exe"
