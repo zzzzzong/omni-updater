@@ -46,7 +46,7 @@ python verify.py
 ---
 
 ## 2. 關於「沒有啟用 venv 依然有效果」的說明
-如果您只執行了 `python -m venv venv` 建立環境，但**沒有**執行啟用的指令 (`Activate.ps1`)，直接打 `pip` 或 `python` 命令時，Windows 實際上是在調用您電腦的 **全域 (Global) Python 系統**。
+如果只執行 `python -m venv venv` 建立環境，但**沒有**執行啟用的指令 (`Activate.ps1`)，直接打 `pip` 或 `python` 命令時，Windows 實際上是在調用您電腦的 **全域 (Global) Python 系統**。
 
 因為您的測試設備之前可能已經手動安裝過 `pyyaml`, `requests` 等套件，所以全域 Python 依然能夠順利執行此腳本。然而，為了避免多專案環境互斥，**強烈建議在排程與平時執行時，都指明虛擬環境路徑**。
 
